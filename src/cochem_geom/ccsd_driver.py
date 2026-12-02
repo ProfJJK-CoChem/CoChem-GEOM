@@ -43,6 +43,98 @@ WIN_SUBPROCESS_FLAGS = (CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP) if os.name 
 DEFAULT_ORCA_WIN_PATH = Path(r"C:\ORCA_6.1.1\orca.exe")
 DEFAULT_WSL_PYSCF_PYTHON = "/home/ansac/.venvs/gpu4pyscf/bin/python"
 MAX_GRAD_CONVERGENCE_THRESHOLD = 1.0e-5
+DEFAULT_HESSIAN_STEP_BOHR = 5.0e-3
+CCSD_TRIPLES_NOTE = (
+    "Canonical CCSD without (T) triples systematically underestimates "
+    "covalent bond lengths vs CCSD(T)"
+)
+
+_ELEMENT_SYMBOLS: tuple[str, ...] = (
+    "",
+    "H", "He",
+    "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+    "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
+    "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+    "Ga", "Ge", "As", "Se", "Br", "Kr",
+    "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
+    "In", "Sn", "Sb", "Te", "I", "Xe",
+    "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy",
+    "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt",
+    "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn",
+    "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf",
+    "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+    "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+)
+_SYMBOL_TO_Z: dict[str, int] = {
+    sym.lower(): z for z, sym in enumerate(_ELEMENT_SYMBOLS) if z > 0
+}
+_SYMBOL_TO_Z["d"] = 1
+_SYMBOL_TO_Z["t"] = 1
+
+_CORE_CORRELATING_BASIS_RE = re.compile(
+    r"(?:^|[-_p])w?cv(?:[dtq56]z|\b|-|_)",
+    re.IGNORECASE,
+)
+
+
+def _atomic_number_from_symbol(symbol: str) -> int:
+    """Resolve an element or isotope symbol (e.g. 'O', '18O', 'D') to atomic number Z."""
+    cleaned = re.sub(r"^\d+", "", symbol.strip())
+    z = _SYMBOL_TO_Z.get(cleaned.lower())
+    if z is None:
+        raise ValueError(f"Unrecognized atomic symbol for noble-gas core lookup: {symbol!r}")
+    return z
+
+
+def noble_gas_core_orbitals_for_atom(symbol_or_z: str | int) -> int:
+    """Return the exact noble-gas core spatial orbital count for one atom.
+
+    Standard noble-gas frozen-core convention:
+      - H-He (Z=1-2):   0 spatial orbitals
+      - Li-Ne (Z=3-10): 1 spatial orbital  ([He]: 1s)
+      - Na-Ar (Z=11-18): 5 spatial orbitals ([Ne]: 1s, 2s, 2p)
+      - K-Kr (Z=19-36):  9 spatial orbitals ([Ar]: 1s, 2s, 2p, 3s, 3p)
+      - Rb-Xe (Z=37-54): 18 spatial orbitals ([Kr]: + 3d, 4s, 4p)
+      - Cs-Rn (Z=55-86): 27 spatial orbitals ([Xe]: + 4d, 5s, 5p)
+      - Fr-Og (Z=87-118): 43 spatial orbitals ([Rn]: + 4f, 5d, 6s, 6p)
+    """
+    z = int(symbol_or_z) if isinstance(symbol_or_z, int) else _atomic_number_from_symbol(symbol_or_z)
+    if z < 1 or z > 118:
+        raise ValueError(f"Atomic number out of supported range [1, 118]: {z}")
+    if z <= 2:
+        return 0
+    if z <= 10:
+        return 1
+    if z <= 18:
+        return 5
+    if z <= 36:
+        return 9
+    if z <= 54:
+        return 18
+    if z <= 86:
+        return 27
+    return 43
+
+
+def compute_noble_gas_core_orbitals(symbols: list[str] | tuple[str, ...]) -> int:
+    """Return total noble-gas core spatial orbital count across all atoms."""
+    return sum(noble_gas_core_orbitals_for_atom(sym) for sym in symbols)
+
+
+def is_core_correlating_basis(basis: str) -> bool:
+    """Return True iff `basis` explicitly includes core-correlating (CV / wCV) functions."""
+    return bool(_CORE_CORRELATING_BASIS_RE.search(basis.strip()))
+
+
+def validate_frozen_core_basis(basis: str, frozen_core: bool) -> None:
+    """Fail closed if all-electron correlation (`frozen_core=False`) is requested on a valence-only basis."""
+    if not frozen_core and not is_core_correlating_basis(basis):
+        raise ValueError(
+            f"All-electron correlation (frozen_core=False) is forbidden on valence-only basis "
+            f"{basis!r} because correlating core electrons without explicit core-correlating "
+            f"functions (e.g. cc-pCVDZ, cc-pwCVTZ) introduces severe core-BSSE. "
+            f"Use frozen_core=True or select a core-valence basis (cc-pCVXZ / cc-pwCVXZ)."
+        )
 
 
 class CCSDConvergenceError(RuntimeError):
@@ -69,6 +161,10 @@ class CCSDOptimizationResult(BaseModel):
     n_imaginary_modes: int
     converged_marker_found: bool
     normal_termination_found: bool
+    frozen_core: bool = True
+    n_frozen_orbitals: int = 0
+    ccsd_triples_note: str = CCSD_TRIPLES_NOTE
+    hessian_step_bohr: float | None = None
     rotational_constants_be_mhz: tuple[float, float, float]
     principal_moments_ie_u_a2: tuple[float, float, float]
     internal_geometry: dict[str, float]
@@ -154,6 +250,7 @@ def generate_orca_ccsd_input(
     nprocs: int = 1,
     maxcore_mb: int = 2000,
     method: str = "CCSD",
+    frozen_core: bool = True,
 ) -> Path:
     """Write a canonical ORCA 6.1.1 CCSD TightOpt NumGrad NumFreq input file.
 
@@ -161,16 +258,19 @@ def generate_orca_ccsd_input(
     `orca_mdci` when `NumGrad NumFreq` is specified. When `nprocs <= 1` (default),
     `%pal` is omitted so ORCA executes pure serial without MS-MPI (`mpiexec`).
     Strictly forbids DLPNO-CCSD geometry optimization because ORCA MDCI lacks
-    analytic nuclear gradients for DLPNO-CCSD(T).
+    analytic nuclear gradients for DLPNO-CCSD(T). Also fails closed if all-electron
+    correlation (`frozen_core=False`) is requested on a valence-only basis.
     """
     if "DLPNO" in method.upper():
         raise ValueError(
             "DLPNO-CCSD(T) lacks analytic nuclear gradients in ORCA 6.1.1; "
             "use canonical CCSD for geometry optimization."
         )
+    validate_frozen_core_basis(basis, frozen_core)
     ref = "UHF" if multiplicity > 1 else "RHF"
+    core_kw = "" if frozen_core else " NoFrozenCore"
     lines = [
-        f"! {ref} {method} {basis} TightOpt VeryTightSCF NumGrad NumFreq",
+        f"! {ref} {method} {basis}{core_kw} TightOpt VeryTightSCF NumGrad NumFreq",
     ]
     if nprocs > 1:
         lines.append(f"%pal nprocs {nprocs} end")
@@ -225,9 +325,10 @@ def parse_orca_ccsd_output(
     ver_match = re.search(r"Program Version\s+([0-9]+\.[0-9]+\.[0-9]+)", text)
     engine_version = f"ORCA {ver_match.group(1)}" if ver_match else "ORCA"
 
-    # Extract method and basis from echoed input line
+    # Extract method, basis, and frozen-core keyword from echoed input line
     method = "CCSD"
     basis = "unknown"
+    has_nofrozencore = False
     for line in text.splitlines():
         if re.search(r"\|\s*\d+>\s*!", line):
             bang = line.split("!", 1)[1].strip()
@@ -237,6 +338,8 @@ def parse_orca_ccsd_output(
                     method = tok
                 if any(b in tok.lower() for b in ("cc-p", "def2-", "aug-cc-", "sto-")):
                     basis = tok
+                if tok.lower() == "nofrozencore":
+                    has_nofrozencore = True
             break
 
     # Final electronic energy
@@ -317,6 +420,35 @@ def parse_orca_ccsd_output(
     moments_ie, rot_be = rotational_constants_from_geometry(coords_arr, masses_u)
     internals = compute_internal_geometry_metrics(symbols, coords_arr)
 
+    # Parse frozen-core treatment & finite-difference Hessian increment (if reported by ORCA)
+    fc_chem_match = re.search(
+        r"Frozen core treatment\s+\.+\s+chemical core\s*\(\s*(\d+)\s*el\s*\)",
+        text,
+        re.IGNORECASE,
+    )
+    fc_none_match = re.search(
+        r"Frozen core treatment\s+\.+\s+(?:no frozen core|all electrons)",
+        text,
+        re.IGNORECASE,
+    )
+    if fc_chem_match:
+        frozen_core = True
+        n_frozen_orbitals = int(fc_chem_match.group(1)) // 2
+    elif fc_none_match or has_nofrozencore:
+        frozen_core = False
+        n_frozen_orbitals = 0
+    else:
+        frozen_core = True
+        n_frozen_orbitals = compute_noble_gas_core_orbitals(symbols)
+
+    hess_inc_match = re.search(
+        r"Increment in Bohr\s+\.+\s+([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)",
+        text,
+        re.IGNORECASE,
+    )
+    hessian_step_bohr = float(hess_inc_match.group(1)) if hess_inc_match else None
+    triples_note = CCSD_TRIPLES_NOTE if "(t)" not in method.lower() else ""
+
     xyz_file_str: str | None = None
     xyz_digest: str | None = None
     if xyz_path is not None:
@@ -341,6 +473,10 @@ def parse_orca_ccsd_output(
         n_imaginary_modes=len(imag_modes),
         converged_marker_found=opt_conv,
         normal_termination_found=normal_term,
+        frozen_core=frozen_core,
+        n_frozen_orbitals=n_frozen_orbitals,
+        ccsd_triples_note=triples_note,
+        hessian_step_bohr=hessian_step_bohr,
         rotational_constants_be_mhz=(float(rot_be[0]), float(rot_be[1]), float(rot_be[2])),
         principal_moments_ie_u_a2=(float(moments_ie[0]), float(moments_ie[1]), float(moments_ie[2])),
         internal_geometry=internals,
@@ -363,10 +499,12 @@ def run_orca_ccsd_optimization(
     multiplicity: int = 1,
     nprocs: int = 1,
     maxcore_mb: int = 2000,
+    frozen_core: bool = True,
     orca_binary: str | Path | None = None,
     timeout_seconds: int = 1800,
 ) -> CCSDOptimizationResult:
     """Execute a genuine ORCA 6.1.1 canonical CCSD TightOpt NumGrad NumFreq calculation."""
+    validate_frozen_core_basis(basis, frozen_core)
     wd = Path(work_dir).resolve()
     wd.mkdir(parents=True, exist_ok=True)
     orca_exe = resolve_orca_binary(orca_binary)
@@ -383,6 +521,7 @@ def run_orca_ccsd_optimization(
         multiplicity=multiplicity,
         nprocs=nprocs,
         maxcore_mb=maxcore_mb,
+        frozen_core=frozen_core,
     )
 
     with out_path.open("w", encoding="utf-8") as out_f:
@@ -410,7 +549,7 @@ def run_orca_ccsd_optimization(
 def _pyscf_runner_script() -> str:
     """Self-contained CPU PySCF CCSD analytic-gradient + geomeTRIC + Hessian script."""
     return r'''
-import json, math, sys
+import json, math, re, sys
 from pathlib import Path
 import numpy as np
 import pyscf
@@ -418,18 +557,89 @@ from pyscf import gto, scf, cc
 from pyscf.geomopt.geometric_solver import optimize
 import geometric
 
+CCSD_TRIPLES_NOTE = (
+    "Canonical CCSD without (T) triples systematically underestimates "
+    "covalent bond lengths vs CCSD(T)"
+)
+
+_ELEMENT_SYMBOLS = (
+    "",
+    "H", "He",
+    "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+    "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
+    "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+    "Ga", "Ge", "As", "Se", "Br", "Kr",
+    "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
+    "In", "Sn", "Sb", "Te", "I", "Xe",
+    "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy",
+    "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt",
+    "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn",
+    "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf",
+    "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+    "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+)
+_SYMBOL_TO_Z = {sym.lower(): z for z, sym in enumerate(_ELEMENT_SYMBOLS) if z > 0}
+_SYMBOL_TO_Z["d"] = 1
+_SYMBOL_TO_Z["t"] = 1
+_CORE_CORRELATING_BASIS_RE = re.compile(r"(?:^|[-_p])w?cv(?:[dtq56]z|\b|-|_)", re.IGNORECASE)
+
+def _compute_noble_gas_core_orbitals(atom_symbols):
+    total = 0
+    for sym in atom_symbols:
+        cleaned = re.sub(r"^\d+", "", str(sym).strip()).lower()
+        z = _SYMBOL_TO_Z.get(cleaned)
+        if z is None:
+            raise ValueError(f"Unrecognized atomic symbol for noble-gas core lookup: {sym!r}")
+        if z <= 2:
+            total += 0
+        elif z <= 10:
+            total += 1
+        elif z <= 18:
+            total += 5
+        elif z <= 36:
+            total += 9
+        elif z <= 54:
+            total += 18
+        elif z <= 86:
+            total += 27
+        else:
+            total += 43
+    return total
+
 cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 symbols = cfg["symbols"]
 coords = np.asarray(cfg["coords_ang"], dtype=np.float64)
 basis = cfg["basis"]
 charge = int(cfg["charge"])
 mult = int(cfg["multiplicity"])
+frozen_core = bool(cfg.get("frozen_core", True))
+step_bohr = float(cfg.get("hessian_step_bohr", 5.0e-3))
 log_path = Path(cfg["log_path"])
 xyz_path = Path(cfg["xyz_path"])
 res_path = Path(cfg["res_path"])
 
+if not frozen_core and not _CORE_CORRELATING_BASIS_RE.search(basis.strip()):
+    raise ValueError(
+        f"All-electron correlation (frozen_core=False) is forbidden on valence-only basis "
+        f"{basis!r} (lacks cv/wcv core-correlating functions)."
+    )
+if step_bohr <= 0.0:
+    raise ValueError(f"hessian_step_bohr must be strictly positive, got {step_bohr}")
+
+n_frozen = _compute_noble_gas_core_orbitals(symbols) if frozen_core else 0
+if "n_frozen_orbitals" in cfg and int(cfg["n_frozen_orbitals"]) != n_frozen:
+    raise ValueError(
+        f"Inconsistent n_frozen_orbitals={cfg['n_frozen_orbitals']} vs noble-gas core={n_frozen}"
+    )
+
 atom_spec = [(sym, tuple(xyz)) for sym, xyz in zip(symbols, coords)]
 mol = gto.M(atom=atom_spec, basis=basis, charge=charge, spin=mult - 1, unit="Angstrom", verbose=4, output=str(log_path))
+mol.stdout.write(
+    f"[COCHEM-GEOM] frozen_core={frozen_core} n_frozen_orbitals={n_frozen} "
+    f"hessian_step_bohr={step_bohr:.6e}\n"
+)
+mol.stdout.write(f"[COCHEM-GEOM] ccsd_triples_note={CCSD_TRIPLES_NOTE}\n")
+mol.stdout.flush()
 
 mf = scf.RHF(mol) if mult == 1 else scf.UHF(mol)
 mf.conv_tol = 1e-12
@@ -437,7 +647,7 @@ mf.kernel()
 if not mf.converged:
     raise RuntimeError("PySCF SCF failed to converge.")
 
-mycc = cc.CCSD(mf)
+mycc = cc.CCSD(mf, frozen=n_frozen)
 mycc.conv_tol = 1e-10
 mycc.conv_tol_normt = 1e-8
 
@@ -459,7 +669,7 @@ mf_eq.kernel()
 if not mf_eq.converged:
     raise RuntimeError("Final SCF at optimized geometry failed to converge.")
 
-mycc_eq = cc.CCSD(mf_eq)
+mycc_eq = cc.CCSD(mf_eq, frozen=n_frozen)
 mycc_eq.conv_tol = 1e-11
 mycc_eq.conv_tol_normt = 1e-9
 mycc_eq.kernel()
@@ -476,7 +686,6 @@ rms_grad = float(np.sqrt(np.mean(grad_eh_bohr ** 2)))
 BOHR_TO_ANG = 0.529177210903
 coords_bohr = np.asarray(mol_eq.atom_coords(unit="Bohr"), dtype=np.float64)
 natm = len(symbols)
-step_bohr = 5.0e-3
 hess = np.zeros((3 * natm, 3 * natm), dtype=np.float64)
 
 def eval_grad_at_bohr(c_bohr):
@@ -485,10 +694,14 @@ def eval_grad_at_bohr(c_bohr):
     mf_tmp = scf.RHF(m_tmp) if mult == 1 else scf.UHF(m_tmp)
     mf_tmp.conv_tol = 1e-12
     mf_tmp.kernel()
-    cc_tmp = cc.CCSD(mf_tmp)
+    if not mf_tmp.converged:
+        raise RuntimeError("Finite-difference displaced SCF failed to converge.")
+    cc_tmp = cc.CCSD(mf_tmp, frozen=n_frozen)
     cc_tmp.conv_tol = 1e-11
     cc_tmp.conv_tol_normt = 1e-9
     cc_tmp.kernel()
+    if not cc_tmp.converged:
+        raise RuntimeError("Finite-difference displaced CCSD failed to converge.")
     return np.asarray(cc_tmp.nuc_grad_method().kernel(), dtype=np.float64).reshape(-1)
 
 for a in range(natm):
@@ -519,11 +732,13 @@ n_tr = 5 if natm == 2 else 6
 internal_freqs = sorted(sorted(freqs_all, key=lambda x: abs(x))[n_tr:])
 
 coords_ang_eq = coords_bohr * BOHR_TO_ANG
-xyz_lines = [str(natm), f"PySCF {pyscf.__version__} CCSD/{basis} E={mycc_eq.e_tot:.12f} Eh"]
+core_tag = f"FC,frozen={n_frozen}" if frozen_core else "AE,frozen=0"
+xyz_lines = [str(natm), f"PySCF {pyscf.__version__} CCSD({core_tag})/{basis} E={mycc_eq.e_tot:.12f} Eh"]
 for sym, (x, y, z) in zip(symbols, coords_ang_eq):
     xyz_lines.append(f"{sym:2s}  {x:16.10f}  {y:16.10f}  {z:16.10f}")
 xyz_path.write_text("\n".join(xyz_lines) + "\n", encoding="utf-8")
 
+mol.stdout.flush()
 # Append explicit verified summary trailer to the raw PySCF log
 with log_path.open("a", encoding="utf-8") as lf:
     lf.write("\n=== COCHEM-GEOM PYSCF CCSD CONVERGENCE SUMMARY ===\n")
@@ -532,6 +747,10 @@ with log_path.open("a", encoding="utf-8") as lf:
     lf.write(f"GEOMETRIC_VERSION: {geometric.__version__}\n")
     lf.write(f"METHOD: CCSD\n")
     lf.write(f"BASIS: {basis}\n")
+    lf.write(f"FROZEN_CORE: {frozen_core}\n")
+    lf.write(f"N_FROZEN_ORBITALS: {n_frozen}\n")
+    lf.write(f"HESSIAN_STEP_BOHR: {step_bohr:.6e}\n")
+    lf.write(f"CCSD_TRIPLES_NOTE: {CCSD_TRIPLES_NOTE}\n")
     lf.write(f"E_CCSD_HARTREE: {mycc_eq.e_tot:.12f}\n")
     lf.write(f"T1_DIAGNOSTIC: {t1_diag:.8f}\n")
     lf.write(f"MAX_GRADIENT_EH_BOHR: {max_grad:.10e}\n")
@@ -549,6 +768,10 @@ res_path.write_text(json.dumps({
     "basis": basis,
     "charge": charge,
     "multiplicity": mult,
+    "frozen_core": frozen_core,
+    "n_frozen_orbitals": n_frozen,
+    "hessian_step_bohr": step_bohr,
+    "ccsd_triples_note": CCSD_TRIPLES_NOTE,
     "symbols": symbols,
     "optimized_coords_angstrom": coords_ang_eq.tolist(),
     "electronic_energy_hartree": float(mycc_eq.e_tot),
@@ -608,6 +831,38 @@ def parse_pyscf_ccsd_output(
     geom_ver = _extract_field(r"GEOMETRIC_VERSION:\s*(\S+)", "GEOMETRIC_VERSION")
     method = _extract_field(r"METHOD:\s*(\S+)", "METHOD")
     basis = _extract_field(r"BASIS:\s*(\S+)", "BASIS")
+
+    # Optional metadata markers (backward-compatible with pre-Wave-1 benchmark logs)
+    fc_match = re.search(r"FROZEN_CORE:\s*(True|False)", summary_text, re.IGNORECASE)
+    nf_match = re.search(r"N_FROZEN_ORBITALS:\s*(\d+)", summary_text)
+    step_match = re.search(
+        r"HESSIAN_STEP_BOHR:\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)",
+        summary_text,
+    )
+    note_match = re.search(r"CCSD_TRIPLES_NOTE:\s*([^\r\n]+)", summary_text)
+
+    if nf_match is not None:
+        n_frozen_orbitals = int(nf_match.group(1))
+    else:
+        body_frozen_match = re.search(r"frozen\s*=\s*(\d+)", text)
+        n_frozen_orbitals = int(body_frozen_match.group(1)) if body_frozen_match else 0
+
+    if fc_match is not None:
+        frozen_core = fc_match.group(1).lower() == "true"
+    else:
+        frozen_core = n_frozen_orbitals > 0
+
+    if step_match is not None:
+        hessian_step_bohr: float | None = float(step_match.group(1))
+    else:
+        body_step_match = re.search(
+            r"\bstep_bohr\s*=\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)",
+            text,
+        )
+        hessian_step_bohr = float(body_step_match.group(1)) if body_step_match else None
+
+    ccsd_triples_note = note_match.group(1).strip() if note_match is not None else CCSD_TRIPLES_NOTE
+
     energy = float(_extract_field(r"E_CCSD_HARTREE:\s*([+-]?\d+\.\d+)", "E_CCSD_HARTREE"))
     t1_diag = float(_extract_field(r"T1_DIAGNOSTIC:\s*([+-]?\d+\.\d+)", "T1_DIAGNOSTIC"))
     max_grad = abs(
@@ -676,6 +931,10 @@ def parse_pyscf_ccsd_output(
         n_imaginary_modes=len(imag_modes),
         converged_marker_found=conv_found,
         normal_termination_found=term_found,
+        frozen_core=frozen_core,
+        n_frozen_orbitals=n_frozen_orbitals,
+        ccsd_triples_note=ccsd_triples_note,
+        hessian_step_bohr=hessian_step_bohr,
         rotational_constants_be_mhz=(float(rot_be[0]), float(rot_be[1]), float(rot_be[2])),
         principal_moments_ie_u_a2=(float(moments_ie[0]), float(moments_ie[1]), float(moments_ie[2])),
         internal_geometry=internals,
@@ -696,11 +955,23 @@ def run_pyscf_ccsd_optimization(
     basis: str = "cc-pVDZ",
     charge: int = 0,
     multiplicity: int = 1,
+    frozen_core: bool = True,
+    hessian_step_bohr: float = DEFAULT_HESSIAN_STEP_BOHR,
     wsl_distro: str = "Ubuntu",
     wsl_python: str = DEFAULT_WSL_PYSCF_PYTHON,
     timeout_seconds: int = 1800,
 ) -> CCSDOptimizationResult:
-    """Execute a genuine CPU PySCF CCSD analytic-gradient + geomeTRIC optimization."""
+    """Execute a genuine CPU PySCF CCSD analytic-gradient + geomeTRIC optimization.
+
+    Freezes the exact noble-gas core spatial orbitals by default (`frozen_core=True`)
+    and fails closed with `ValueError` if all-electron correlation (`frozen_core=False`)
+    is requested on a valence-only basis set lacking core-correlating (`cv`/`wcv`) functions.
+    """
+    validate_frozen_core_basis(basis, frozen_core)
+    if hessian_step_bohr <= 0.0:
+        raise ValueError(f"hessian_step_bohr must be strictly positive, got {hessian_step_bohr}")
+    n_frozen_orbitals = compute_noble_gas_core_orbitals(symbols) if frozen_core else 0
+
     wd = Path(work_dir).resolve()
     wd.mkdir(parents=True, exist_ok=True)
     script_path = wd / f"{job_name}_pyscf_runner.py"
@@ -730,6 +1001,9 @@ def run_pyscf_ccsd_optimization(
             "basis": basis,
             "charge": charge,
             "multiplicity": multiplicity,
+            "frozen_core": frozen_core,
+            "n_frozen_orbitals": n_frozen_orbitals,
+            "hessian_step_bohr": float(hessian_step_bohr),
             "log_path": str(log_path),
             "xyz_path": str(xyz_path),
             "res_path": str(res_path),
@@ -744,6 +1018,9 @@ def run_pyscf_ccsd_optimization(
             "basis": basis,
             "charge": charge,
             "multiplicity": multiplicity,
+            "frozen_core": frozen_core,
+            "n_frozen_orbitals": n_frozen_orbitals,
+            "hessian_step_bohr": float(hessian_step_bohr),
             "log_path": _win_to_wsl_path(log_path),
             "xyz_path": _win_to_wsl_path(xyz_path),
             "res_path": _win_to_wsl_path(res_path),

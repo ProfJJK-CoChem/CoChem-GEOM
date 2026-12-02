@@ -29,7 +29,10 @@
   "basis": "cc-pVDZ",
   "charge": 0,
   "multiplicity": 1,
-  "log_path": "/mnt/d/__CoChem/GitHub-Repo/CoChem-GEOM/benchmarks/h2o_t_geom_01/pyscf_ccsd_cc_pvdz/h2o_ccsd_pvdz.log",
-  "xyz_path": "/mnt/d/__CoChem/GitHub-Repo/CoChem-GEOM/benchmarks/h2o_t_geom_01/pyscf_ccsd_cc_pvdz/h2o_ccsd_pvdz.xyz",
-  "res_path": "/mnt/d/__CoChem/GitHub-Repo/CoChem-GEOM/benchmarks/h2o_t_geom_01/pyscf_ccsd_cc_pvdz/h2o_ccsd_pvdz_result.json"
+  "frozen_core": true,
+  "n_frozen_orbitals": 1,
+  "hessian_step_bohr": 0.005,
+  "log_path": "/mnt/d/__CoChem/GitHub-Repo/_wave1_worktrees/CoChem-GEOM/benchmarks/h2o_t_geom_01/pyscf_ccsd_cc_pvdz/h2o_ccsd_pvdz.log",
+  "xyz_path": "/mnt/d/__CoChem/GitHub-Repo/_wave1_worktrees/CoChem-GEOM/benchmarks/h2o_t_geom_01/pyscf_ccsd_cc_pvdz/h2o_ccsd_pvdz.xyz",
+  "res_path": "/mnt/d/__CoChem/GitHub-Repo/_wave1_worktrees/CoChem-GEOM/benchmarks/h2o_t_geom_01/pyscf_ccsd_cc_pvdz/h2o_ccsd_pvdz_result.json"
 }

@@ -1,5 +1,5 @@
 
-import json, math, sys
+import json, math, re, sys
 from pathlib import Path
 import numpy as np
 import pyscf
@@ -7,18 +7,89 @@ from pyscf import gto, scf, cc
 from pyscf.geomopt.geometric_solver import optimize
 import geometric
 
+CCSD_TRIPLES_NOTE = (
+    "Canonical CCSD without (T) triples systematically underestimates "
+    "covalent bond lengths vs CCSD(T)"
+)
+
+_ELEMENT_SYMBOLS = (
+    "",
+    "H", "He",
+    "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+    "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
+    "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+    "Ga", "Ge", "As", "Se", "Br", "Kr",
+    "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
+    "In", "Sn", "Sb", "Te", "I", "Xe",
+    "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy",
+    "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt",
+    "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn",
+    "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf",
+    "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+    "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+)
+_SYMBOL_TO_Z = {sym.lower(): z for z, sym in enumerate(_ELEMENT_SYMBOLS) if z > 0}
+_SYMBOL_TO_Z["d"] = 1
+_SYMBOL_TO_Z["t"] = 1
+_CORE_CORRELATING_BASIS_RE = re.compile(r"(?:^|[-_p])w?cv(?:[dtq56]z|\b|-|_)", re.IGNORECASE)
+
+def _compute_noble_gas_core_orbitals(atom_symbols):
+    total = 0
+    for sym in atom_symbols:
+        cleaned = re.sub(r"^\d+", "", str(sym).strip()).lower()
+        z = _SYMBOL_TO_Z.get(cleaned)
+        if z is None:
+            raise ValueError(f"Unrecognized atomic symbol for noble-gas core lookup: {sym!r}")
+        if z <= 2:
+            total += 0
+        elif z <= 10:
+            total += 1
+        elif z <= 18:
+            total += 5
+        elif z <= 36:
+            total += 9
+        elif z <= 54:
+            total += 18
+        elif z <= 86:
+            total += 27
+        else:
+            total += 43
+    return total
+
 cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 symbols = cfg["symbols"]
 coords = np.asarray(cfg["coords_ang"], dtype=np.float64)
 basis = cfg["basis"]
 charge = int(cfg["charge"])
 mult = int(cfg["multiplicity"])
+frozen_core = bool(cfg.get("frozen_core", True))
+step_bohr = float(cfg.get("hessian_step_bohr", 5.0e-3))
 log_path = Path(cfg["log_path"])
 xyz_path = Path(cfg["xyz_path"])
 res_path = Path(cfg["res_path"])
 
+if not frozen_core and not _CORE_CORRELATING_BASIS_RE.search(basis.strip()):
+    raise ValueError(
+        f"All-electron correlation (frozen_core=False) is forbidden on valence-only basis "
+        f"{basis!r} (lacks cv/wcv core-correlating functions)."
+    )
+if step_bohr <= 0.0:
+    raise ValueError(f"hessian_step_bohr must be strictly positive, got {step_bohr}")
+
+n_frozen = _compute_noble_gas_core_orbitals(symbols) if frozen_core else 0
+if "n_frozen_orbitals" in cfg and int(cfg["n_frozen_orbitals"]) != n_frozen:
+    raise ValueError(
+        f"Inconsistent n_frozen_orbitals={cfg['n_frozen_orbitals']} vs noble-gas core={n_frozen}"
+    )
+
 atom_spec = [(sym, tuple(xyz)) for sym, xyz in zip(symbols, coords)]
 mol = gto.M(atom=atom_spec, basis=basis, charge=charge, spin=mult - 1, unit="Angstrom", verbose=4, output=str(log_path))
+mol.stdout.write(
+    f"[COCHEM-GEOM] frozen_core={frozen_core} n_frozen_orbitals={n_frozen} "
+    f"hessian_step_bohr={step_bohr:.6e}\n"
+)
+mol.stdout.write(f"[COCHEM-GEOM] ccsd_triples_note={CCSD_TRIPLES_NOTE}\n")
+mol.stdout.flush()
 
 mf = scf.RHF(mol) if mult == 1 else scf.UHF(mol)
 mf.conv_tol = 1e-12
@@ -26,7 +97,7 @@ mf.kernel()
 if not mf.converged:
     raise RuntimeError("PySCF SCF failed to converge.")
 
-mycc = cc.CCSD(mf)
+mycc = cc.CCSD(mf, frozen=n_frozen)
 mycc.conv_tol = 1e-10
 mycc.conv_tol_normt = 1e-8
 
@@ -48,7 +119,7 @@ mf_eq.kernel()
 if not mf_eq.converged:
     raise RuntimeError("Final SCF at optimized geometry failed to converge.")
 
-mycc_eq = cc.CCSD(mf_eq)
+mycc_eq = cc.CCSD(mf_eq, frozen=n_frozen)
 mycc_eq.conv_tol = 1e-11
 mycc_eq.conv_tol_normt = 1e-9
 mycc_eq.kernel()
@@ -65,7 +136,6 @@ rms_grad = float(np.sqrt(np.mean(grad_eh_bohr ** 2)))
 BOHR_TO_ANG = 0.529177210903
 coords_bohr = np.asarray(mol_eq.atom_coords(unit="Bohr"), dtype=np.float64)
 natm = len(symbols)
-step_bohr = 5.0e-3
 hess = np.zeros((3 * natm, 3 * natm), dtype=np.float64)
 
 def eval_grad_at_bohr(c_bohr):
@@ -74,10 +144,14 @@ def eval_grad_at_bohr(c_bohr):
     mf_tmp = scf.RHF(m_tmp) if mult == 1 else scf.UHF(m_tmp)
     mf_tmp.conv_tol = 1e-12
     mf_tmp.kernel()
-    cc_tmp = cc.CCSD(mf_tmp)
+    if not mf_tmp.converged:
+        raise RuntimeError("Finite-difference displaced SCF failed to converge.")
+    cc_tmp = cc.CCSD(mf_tmp, frozen=n_frozen)
     cc_tmp.conv_tol = 1e-11
     cc_tmp.conv_tol_normt = 1e-9
     cc_tmp.kernel()
+    if not cc_tmp.converged:
+        raise RuntimeError("Finite-difference displaced CCSD failed to converge.")
     return np.asarray(cc_tmp.nuc_grad_method().kernel(), dtype=np.float64).reshape(-1)
 
 for a in range(natm):
@@ -108,11 +182,13 @@ n_tr = 5 if natm == 2 else 6
 internal_freqs = sorted(sorted(freqs_all, key=lambda x: abs(x))[n_tr:])
 
 coords_ang_eq = coords_bohr * BOHR_TO_ANG
-xyz_lines = [str(natm), f"PySCF {pyscf.__version__} CCSD/{basis} E={mycc_eq.e_tot:.12f} Eh"]
+core_tag = f"FC,frozen={n_frozen}" if frozen_core else "AE,frozen=0"
+xyz_lines = [str(natm), f"PySCF {pyscf.__version__} CCSD({core_tag})/{basis} E={mycc_eq.e_tot:.12f} Eh"]
 for sym, (x, y, z) in zip(symbols, coords_ang_eq):
     xyz_lines.append(f"{sym:2s}  {x:16.10f}  {y:16.10f}  {z:16.10f}")
 xyz_path.write_text("\n".join(xyz_lines) + "\n", encoding="utf-8")
 
+mol.stdout.flush()
 # Append explicit verified summary trailer to the raw PySCF log
 with log_path.open("a", encoding="utf-8") as lf:
     lf.write("\n=== COCHEM-GEOM PYSCF CCSD CONVERGENCE SUMMARY ===\n")
@@ -121,6 +197,10 @@ with log_path.open("a", encoding="utf-8") as lf:
     lf.write(f"GEOMETRIC_VERSION: {geometric.__version__}\n")
     lf.write(f"METHOD: CCSD\n")
     lf.write(f"BASIS: {basis}\n")
+    lf.write(f"FROZEN_CORE: {frozen_core}\n")
+    lf.write(f"N_FROZEN_ORBITALS: {n_frozen}\n")
+    lf.write(f"HESSIAN_STEP_BOHR: {step_bohr:.6e}\n")
+    lf.write(f"CCSD_TRIPLES_NOTE: {CCSD_TRIPLES_NOTE}\n")
     lf.write(f"E_CCSD_HARTREE: {mycc_eq.e_tot:.12f}\n")
     lf.write(f"T1_DIAGNOSTIC: {t1_diag:.8f}\n")
     lf.write(f"MAX_GRADIENT_EH_BOHR: {max_grad:.10e}\n")
@@ -138,6 +218,10 @@ res_path.write_text(json.dumps({
     "basis": basis,
     "charge": charge,
     "multiplicity": mult,
+    "frozen_core": frozen_core,
+    "n_frozen_orbitals": n_frozen,
+    "hessian_step_bohr": step_bohr,
+    "ccsd_triples_note": CCSD_TRIPLES_NOTE,
     "symbols": symbols,
     "optimized_coords_angstrom": coords_ang_eq.tolist(),
     "electronic_energy_hartree": float(mycc_eq.e_tot),

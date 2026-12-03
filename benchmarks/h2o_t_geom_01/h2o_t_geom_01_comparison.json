@@ -11,6 +11,10 @@
       "engine_version": "ORCA 6.1.1",
       "method": "CCSD",
       "basis": "cc-pVTZ",
+      "frozen_core": true,
+      "n_frozen_orbitals": 1,
+      "hessian_step_bohr": null,
+      "ccsd_triples_note": "Canonical CCSD without (T) triples systematically underestimates covalent bond lengths vs CCSD(T)",
       "bond_angstrom": 0.9571203332381985,
       "angle_deg": 103.89347350732784,
       "electronic_energy_hartree": -76.324556570992,
@@ -27,10 +31,10 @@
         "B_e": 441403.8815999247,
         "C_e": 285851.02591583715
       },
-      "output_file": "D:\\__CoChem\\GitHub-Repo\\CoChem-GEOM\\benchmarks\\h2o_t_geom_01\\orca_ccsd_cc_pvtz\\h2o_ccsd_pvtz.out",
+      "output_file": "D:\\__CoChem\\GitHub-Repo\\_wave1_worktrees\\CoChem-GEOM\\benchmarks\\h2o_t_geom_01\\orca_ccsd_cc_pvtz\\h2o_ccsd_pvtz.out",
       "output_sha256": "0ed9f5b81a11f5b16de807e5b9f2b597ddaf5f77f800bdba4223b9f934374bf2",
-      "xyz_file": "D:\\__CoChem\\GitHub-Repo\\CoChem-GEOM\\benchmarks\\h2o_t_geom_01\\orca_ccsd_cc_pvtz\\h2o_ccsd_pvtz.xyz",
-      "xyz_sha256": "664f681b1fc146bc0e114858a9ede60b7678ec0866f87dbe0f88227c9190b018"
+      "xyz_file": "D:\\__CoChem\\GitHub-Repo\\_wave1_worktrees\\CoChem-GEOM\\benchmarks\\h2o_t_geom_01\\orca_ccsd_cc_pvtz\\h2o_ccsd_pvtz.xyz",
+      "xyz_sha256": "5db51a108e142e8fd6f943095656f9edcd7e239dd0bd132892a267a30208273c"
     },
     "r_e_ccsd_cc_pvdz_pyscf": {
       "status": "VERIFIED",
@@ -38,26 +42,30 @@
       "engine_version": "PySCF 2.14.0 + geomeTRIC 1.1.1",
       "method": "CCSD",
       "basis": "cc-pVDZ",
-      "bond_angstrom": 0.9643520607230514,
-      "angle_deg": 102.2097420049931,
-      "electronic_energy_hartree": -76.24028655143,
-      "t1_diagnostic": 0.00537384,
-      "max_gradient_eh_bohr": 1.2676516725e-07,
+      "frozen_core": true,
+      "n_frozen_orbitals": 1,
+      "hessian_step_bohr": 0.005,
+      "ccsd_triples_note": "Canonical CCSD without (T) triples systematically underestimates covalent bond lengths vs CCSD(T)",
+      "bond_angstrom": 0.9648769114494034,
+      "angle_deg": 102.18132604182483,
+      "electronic_energy_hartree": -76.238206110611,
+      "t1_diagnostic": 0.00603427,
+      "max_gradient_eh_bohr": 5.3377923859e-08,
       "n_imaginary_modes": 0,
       "vibrational_frequencies_cm1": [
-        1697.7905,
-        3849.5656,
-        3954.1488
+        1696.4867,
+        3846.1855,
+        3950.3577
       ],
       "rotational_constants_be_mhz": {
-        "A_e": 770015.6848169983,
-        "B_e": 445082.6302708527,
-        "C_e": 282051.75012804044
+        "A_e": 768705.6182165085,
+        "B_e": 444776.5216444891,
+        "C_e": 281752.98161213944
       },
-      "output_file": "D:\\__CoChem\\GitHub-Repo\\CoChem-GEOM\\benchmarks\\h2o_t_geom_01\\pyscf_ccsd_cc_pvdz\\h2o_ccsd_pvdz.log",
-      "output_sha256": "f10846f2f2d871eb19d2c3a0967b98b49ab8ec370c6eee74c5043383ad423ac3",
-      "xyz_file": "D:\\__CoChem\\GitHub-Repo\\CoChem-GEOM\\benchmarks\\h2o_t_geom_01\\pyscf_ccsd_cc_pvdz\\h2o_ccsd_pvdz.xyz",
-      "xyz_sha256": "180d14e0bd52e3d4d5119bfef0e2228bfefac6579db370353288ef1e41b4b215"
+      "output_file": "D:\\__CoChem\\GitHub-Repo\\_wave1_worktrees\\CoChem-GEOM\\benchmarks\\h2o_t_geom_01\\pyscf_ccsd_cc_pvdz\\h2o_ccsd_pvdz.log",
+      "output_sha256": "74ba8aaa140b8730469b20f5ecd65390954f2fba45718c3133de8c78bfb68eb1",
+      "xyz_file": "D:\\__CoChem\\GitHub-Repo\\_wave1_worktrees\\CoChem-GEOM\\benchmarks\\h2o_t_geom_01\\pyscf_ccsd_cc_pvdz\\h2o_ccsd_pvdz.xyz",
+      "xyz_sha256": "5f157af517600c54d3dfc1342ebb5b8d72dbaf95b0616a5010b707645fb5175a"
     },
     "r_s_kraitchman": {
       "status": "VERIFIED",

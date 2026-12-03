@@ -110,6 +110,7 @@ def dispatch_operation(operation: str, payload: dict[str, Any]) -> dict[str, Any
                 basis=payload.get("basis", "cc-pVTZ"),
                 charge=int(payload.get("charge", 0)),
                 multiplicity=int(payload.get("multiplicity", 1)),
+                frozen_core=bool(payload.get("frozen_core", True)),
             ).model_dump(mode="json")
         if backend == "pyscf_ccsd":
             return run_pyscf_ccsd_optimization(
@@ -120,6 +121,8 @@ def dispatch_operation(operation: str, payload: dict[str, Any]) -> dict[str, Any
                 basis=payload.get("basis", "cc-pVDZ"),
                 charge=int(payload.get("charge", 0)),
                 multiplicity=int(payload.get("multiplicity", 1)),
+                frozen_core=bool(payload.get("frozen_core", True)),
+                hessian_step_bohr=float(payload.get("hessian_step_bohr", 5.0e-3)),
             ).model_dump(mode="json")
         raise ValueError(f"Unknown CCSD backend: {backend!r}")
 
